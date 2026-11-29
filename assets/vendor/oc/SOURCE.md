@@ -1,6 +1,6 @@
 # Copied design files
 
-Copied unmodified from overcuriousity/overcuriousity-dev-manifest, tag v2026.11.0. Updating means a deliberate re-copy from a newer tag.
+Copied unmodified from overcuriousity/overcuriousity-dev-manifest, tag v2026.11.3. Updating means a deliberate re-copy from a newer tag.
 
 | Path here (under assets/vendor/oc/) | Source path in the manifest repository |
 |---|---|
