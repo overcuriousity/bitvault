@@ -2,6 +2,17 @@
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are CalVer `YYYY.M.N`.
 
+## [2026.11.8]
+
+### Changed
+
+- Follows manifest v2026.11.3: `AGENTS.md` lists deviations by rule ID, and `oc-check` runs in CI.
+- Design files re-copied from manifest v2026.11.3 (additions only).
+
+### Security
+
+- url 2.5.9 (RUSTSEC-2026-0592).
+
 ## [2026.11.7]
 
 ### Added
