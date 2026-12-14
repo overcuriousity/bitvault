@@ -121,7 +121,13 @@ async fn every_route_is_in_the_openapi_spec_and_vice_versa() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["/api/v1/health", "/api/v1/pastes", "/api/v1/pastes/{words}", "/api/v1/pastes/{words}/files/{position}"]
+        [
+            "/api/v1/config",
+            "/api/v1/health",
+            "/api/v1/pastes",
+            "/api/v1/pastes/{words}",
+            "/api/v1/pastes/{words}/files/{position}"
+        ]
     );
     for (path, item) in paths {
         let documented: Vec<String> = item.as_object().unwrap().keys().map(|m| m.to_uppercase()).collect();
@@ -691,4 +697,30 @@ async fn wrong_uploader_passwords_count_as_failed_attempts() {
     }
     let res = send_json(&app, "POST", "/api/v1/pastes", &body, &[("x-uploader-password", "wrong")]).await;
     assert_eq!(error_code(res).await, "TOO_MANY_ATTEMPTS");
+}
+
+#[tokio::test]
+async fn config_lists_what_the_create_form_offers() {
+    let app = app_with("[app]\nuploader_password = \"up\"\nmax_expiry = \"1week\"\n").await;
+    let res = get(&app, "/api/v1/config", &[]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let c = json_of(res).await;
+    assert_eq!(c["uploader_password_required"], true);
+    assert!(!c.to_string().contains("\"up\""), "never the password itself");
+    let expiry: Vec<_> = c["expiry_choices"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(expiry, ["1min", "10min", "1hour", "24hour", "3days", "1week"]);
+    assert!(expiry.contains(&c["default_expiry"].as_str().unwrap()));
+    assert!(c["privacy_levels"].as_array().unwrap().iter().any(|v| v == "secret"));
+    assert_eq!(c["kdf_iterations"], 600_000);
+    assert_eq!(c["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(c["syntax_choices"][0]["value"], "auto");
+}
+
+#[tokio::test]
+async fn config_leaves_out_secret_over_plain_http() {
+    let app = app_with("insecure_http = true\nbind = \"0.0.0.0:8080\"\n").await;
+    let c = json_of(get(&app, "/api/v1/config", &[]).await).await;
+    let levels = c["privacy_levels"].as_array().unwrap();
+    assert!(!levels.is_empty());
+    assert!(!levels.iter().any(|v| v == "secret"));
 }

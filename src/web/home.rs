@@ -102,20 +102,35 @@ fn options_summary(privacy: &str, expiry: &str, burn: u32) -> String {
     parts.join(" · ")
 }
 
+/// The privacy levels a create form offers, in `PRIVACY_GROUPS` order. `secret` is false where the
+/// page cannot make secret pastes at all.
+pub(crate) fn offered_privacy(cfg: &Config, secret: bool) -> Vec<Privacy> {
+    PRIVACY_GROUPS
+        .iter()
+        .flat_map(|(_, levels)| levels.iter().copied())
+        .filter(|p| (*p != Privacy::Secret || secret) && cfg.offers(*p))
+        .collect()
+}
+
+/// The expiries a create form offers, in `Expiry::ALL` order.
+pub(crate) fn offered_expiry(app: &AppConfig) -> Vec<Expiry> {
+    Expiry::ALL.into_iter().filter(|e| expiry::allowed(app, *e)).collect()
+}
+
 pub(super) fn create_options(cfg: &Config, selected: Privacy, secret: bool, show_syntax: bool) -> Options {
     let app = &cfg.app;
+    let offered_levels = offered_privacy(cfg, secret);
     let privacy_groups: Vec<_> = PRIVACY_GROUPS
         .iter()
         .map(|(group, levels)| {
-            let offered = levels.iter().filter(|p| (**p != Privacy::Secret || secret) && cfg.offers(**p));
+            let offered = levels.iter().filter(|p| offered_levels.contains(p));
             let options = offered.map(|p| (p.as_str(), super::privacy_label(*p), *p == selected));
             (*group, options.collect::<Vec<_>>())
         })
         .filter(|(_, options)| !options.is_empty())
         .collect();
-    let expiry_options: Vec<_> = Expiry::ALL
+    let expiry_options: Vec<_> = offered_expiry(app)
         .into_iter()
-        .filter(|e| expiry::allowed(app, *e))
         .map(|e| (e.as_str(), sentence_case(e.label()), e.as_str() == app.default_expiry))
         .collect();
     let privacy = privacy_groups.iter().flat_map(|(_, o)| o).find(|o| o.2).map_or("", |o| o.1);

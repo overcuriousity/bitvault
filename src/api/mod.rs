@@ -82,6 +82,7 @@ fn assemble() -> (Routes, utoipa::openapi::OpenApi) {
         .routes(routes!(get_paste, delete_paste))
         .routes(routes!(get_file))
         .routes(routes!(health))
+        .routes(routes!(get_config))
         .split_for_parts();
     spec.merge(upload_spec);
     spec.merge(edit_spec);
@@ -792,4 +793,62 @@ pub struct HealthResponse {
 #[utoipa::path(get, path = "/api/v1/health", tag = "pastes", responses((status = 200, body = HealthResponse)))]
 async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok".to_owned(), version: env!("CARGO_PKG_VERSION").to_owned() })
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SyntaxChoice {
+    pub value: String,
+    pub label: String,
+}
+
+/// The create options this server offers. Never the uploader password itself.
+#[derive(Serialize, ToSchema)]
+pub struct ConfigResponse {
+    pub title: String,
+    pub version: String,
+    /// The levels a create may use now; no `secret` over plain HTTP.
+    pub privacy_levels: Vec<String>,
+    pub default_privacy: String,
+    pub expiry_choices: Vec<String>,
+    pub default_expiry: String,
+    pub default_burn_after: u32,
+    pub editable: bool,
+    pub syntax_choices: Vec<SyntaxChoice>,
+    pub uploader_password_required: bool,
+    pub short_url: Option<String>,
+    pub max_file_mb: u64,
+    pub max_secret_file_mb: u64,
+    pub text_limit_bytes: u64,
+    pub kdf_iterations: u32,
+}
+
+/// The create options this server offers, for clients that build their own form.
+#[utoipa::path(get, path = "/api/v1/config", tag = "pastes", responses((status = 200, body = ConfigResponse)))]
+async fn get_config(State(st): State<AppState>) -> Json<ConfigResponse> {
+    let app = &st.cfg.app;
+    // `offers` already drops secret over plain HTTP, so the form's secret flag is just true.
+    let privacy_levels = home::offered_privacy(&st.cfg, true).into_iter().map(|p| p.as_str().to_owned()).collect();
+    let expiry_choices = home::offered_expiry(app).into_iter().map(|e| e.as_str().to_owned()).collect();
+    let syntax_choices =
+        home::syntax_options(app, if app.highlight { None } else { Some(crate::domain::highlight::PLAIN) })
+            .into_iter()
+            .map(|(value, label, _)| SyntaxChoice { value, label })
+            .collect();
+    Json(ConfigResponse {
+        title: app.title.clone(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        privacy_levels,
+        default_privacy: app.default_privacy.clone(),
+        expiry_choices,
+        default_expiry: app.default_expiry.clone(),
+        default_burn_after: app.default_burn_after,
+        editable: app.editable,
+        syntax_choices,
+        uploader_password_required: app.uploader_password.is_some(),
+        short_url: app.short_url.clone(),
+        max_file_mb: app.max_file_mb,
+        max_secret_file_mb: app.max_secret_file_mb,
+        text_limit_bytes: TEXT_LIMIT as u64,
+        kdf_iterations: crate::domain::crypto::PBKDF2_ITERATIONS,
+    })
 }
