@@ -2,6 +2,12 @@
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are CalVer `YYYY.M.N`.
 
+## [2026.12.2]
+
+### Added
+
+- `POST /api/v1/lookup` tells a client whether typed text is the address of a paste, read as the home box reads it; `/api/v1/config` says `lookup: true`.
+
 ## [2026.12.1]
 
 ### Added
