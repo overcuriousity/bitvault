@@ -9,6 +9,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - The API creates Secret pastes from containers sealed by the client (multipart only), for native clients.
 - `GET /api/v1/config` lists the privacy levels, expiry choices, defaults and limits this server offers.
 
+### Security
+
+- serde_json 1.0.157 (RUSTSEC-2026-0649). pin-project-lite, serde and sha2 moved to releases that are not yanked.
+
 ## [2026.11.8]
 
 ### Changed
