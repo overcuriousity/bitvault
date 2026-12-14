@@ -33,9 +33,9 @@ use crate::web::{paste_id, paste_urls};
 
 /// A JSON create body: the text may grow sixfold when escaped (a control character becomes
 /// `\u00XX`), plus room for the other fields.
+pub const JSON_LIMIT: usize = 6 * TEXT_LIMIT + (64 << 10);
 /// A lookup's body is one line of typed text.
 const LOOKUP_LIMIT: usize = 4 << 10;
-pub const JSON_LIMIT: usize = 6 * TEXT_LIMIT + (64 << 10);
 pub(crate) const PASSWORD_HEADER: &str = "x-paste-password";
 const VERIFIER_HEADER: &str = "x-paste-verifier";
 const UPLOADER_HEADER: &str = "x-uploader-password";

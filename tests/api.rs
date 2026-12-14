@@ -917,6 +917,31 @@ async fn lookup_refuses_unknown_fields_and_long_text() {
 }
 
 #[tokio::test]
+async fn lookup_body_is_capped() {
+    let app = app().await;
+    let res = send_json(&app, "POST", "/api/v1/lookup", &json!({"text": "a".repeat(5 << 10)}), &[]).await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(error_code(res).await, "TOO_LARGE");
+}
+
+#[tokio::test]
+async fn lookup_budget_is_shared_with_paste_reads() {
+    let app = app().await;
+    let words = create(&app, json!({"content": "x"})).await;
+    let mut limited = false;
+    for _ in 0..30 {
+        let res = get(&app, "/api/v1/pastes/abandon-ability-able", &[]).await;
+        if res.status() == StatusCode::TOO_MANY_REQUESTS {
+            limited = true;
+            break;
+        }
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+    assert!(limited);
+    assert_eq!(lookup(&app, &words).await.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
 async fn config_announces_lookup() {
     let app = app().await;
     let v = json_of(get(&app, "/api/v1/config", &[]).await).await;
