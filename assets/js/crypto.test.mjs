@@ -135,6 +135,19 @@ test("containers sealed in Rust open in JavaScript", async () => {
   assert.equal(hex(await verifier(fixture.password, salt)), fixture.verifier_hex);
 });
 
+test("containers sealed by the Android app open in JavaScript", async () => {
+  // Written by the Android app's BvcTest (bitvault-android,
+  // `BITVAULT_WRITE_FIXTURES=1 ./gradlew :app:testDebugUnitTest --tests '*writes_kotlin_fixture*'`).
+  const fixture = JSON.parse(readFileSync(new URL("../../tests/fixtures/js/kotlin-alg2.json", import.meta.url)));
+  assert.ok(fixture.cases.length >= 3);
+  for (const c of fixture.cases) {
+    const plain = await open(fixture.password, Buffer.from(c.container_b64, "base64"));
+    assert.equal(b64(plain), c.plain_b64);
+  }
+  const salt = Buffer.from(fixture.verifier_salt_hex, "hex");
+  assert.equal(hex(await verifier(fixture.password, salt)), fixture.verifier_hex);
+});
+
 const JS_FIXTURE = new URL("../../tests/fixtures/js/alg2.json", import.meta.url);
 
 test("the committed JavaScript fixture still opens", async () => {

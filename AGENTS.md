@@ -48,5 +48,6 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 - `cargo deny check`
 - `cargo sqlx prepare -- --all-targets --all-features` after changing any `sqlx::query!`; commit `.sqlx/`.
 - `BITVAULT_WRITE_FIXTURES=1 node --test 'assets/js/crypto.test.mjs'` regenerates the JS interop fixture; commit it only on purpose.
+- `tests/fixtures/js/kotlin-alg2.json` comes from the Android app (bitvault-android: `BITVAULT_WRITE_FIXTURES=1 ./gradlew :app:testDebugUnitTest --tests '*writes_kotlin_fixture*'`); commit it only on purpose.
 - `sh scripts/third-party.sh > THIRD-PARTY-LICENSES` after dependency changes (needs `cargo-about`).
 - Release: bump `version` in `Cargo.toml` and add its `## [version]` section to `CHANGELOG.md`. When `ci` passes on master, `tag.yml` tags `v<version>` and runs `release.yml`. Pushing a tag by hand also releases.
