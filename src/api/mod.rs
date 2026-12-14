@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{FromRequest, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -34,6 +34,8 @@ use crate::web::{paste_id, paste_urls};
 /// A JSON create body: the text may grow sixfold when escaped (a control character becomes
 /// `\u00XX`), plus room for the other fields.
 pub const JSON_LIMIT: usize = 6 * TEXT_LIMIT + (64 << 10);
+/// A lookup's body is one line of typed text.
+const LOOKUP_LIMIT: usize = 4 << 10;
 pub(crate) const PASSWORD_HEADER: &str = "x-paste-password";
 const VERIFIER_HEADER: &str = "x-paste-verifier";
 const UPLOADER_HEADER: &str = "x-uploader-password";
@@ -48,7 +50,8 @@ const GRANT_EXPIRED: &str = "The download grant has expired or is no longer vali
 and limited per client address. Creating allows 30 requests a minute with a burst of 10; every other \
 route allows 120 a minute with a burst of 30. Wrong passwords and verifiers count separately, 10 a \
 minute with a burst of 5. Lookups of words that match no paste (404) count separately too, 20 a \
-minute with a burst of 10; once they run out, every paste lookup from that address gets 429.
+minute with a burst of 10, whether by address or by `POST /api/v1/lookup`; once they run out, every \
+paste lookup from that address gets 429.
 
 Passwords travel in headers, never in URLs: `X-Paste-Password` opens, edits and deletes private \
 pastes; `X-Paste-Verifier` (64 hex characters, derived by the client) deletes a secret paste; \
@@ -83,6 +86,7 @@ fn assemble() -> (Routes, utoipa::openapi::OpenApi) {
         .routes(routes!(get_file))
         .routes(routes!(health))
         .routes(routes!(get_config))
+        .merge(OpenApiRouter::new().routes(routes!(lookup)).layer(DefaultBodyLimit::max(LOOKUP_LIMIT)))
         .split_for_parts();
     spec.merge(upload_spec);
     spec.merge(edit_spec);
@@ -840,6 +844,8 @@ pub struct ConfigResponse {
     pub text_limit_bytes: u64,
     /// The PBKDF2 iteration count a Secret paste's container should use; the server accepts 600 000 to 6 000 000.
     pub kdf_iterations: u32,
+    /// Whether `POST /api/v1/lookup` is served; always true.
+    pub lookup: bool,
 }
 
 /// The create options this server offers, for clients that build their own form.
@@ -869,5 +875,63 @@ async fn get_config(State(st): State<AppState>) -> Json<ConfigResponse> {
         max_secret_file_mb: app.max_secret_file_mb,
         text_limit_bytes: TEXT_LIMIT as u64,
         kdf_iterations: crate::domain::crypto::PBKDF2_ITERATIONS,
+        lookup: true,
     })
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LookupRequest {
+    /// What a person typed or pasted: three paste words in any form the home page accepts, or a
+    /// link to a paste on this server. A link may be up to 512 bytes; three words, including any
+    /// whitespace around them, up to 64 bytes. Longer text finds nothing and costs nothing, so
+    /// clients should trim surrounding whitespace.
+    pub text: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct LookupResponse {
+    /// The paste's canonical three-word address.
+    pub words: String,
+    /// The paste's full address on this server: its `public_url`, or the request's own host over
+    /// plain HTTP when none is configured.
+    pub url: String,
+    /// Its address on the short host, when one is configured.
+    pub short_url: Option<String>,
+}
+
+/// Find the paste that typed text names.
+///
+/// Reads `text` as the home page's box does: three paste words in the forms it accepts (any
+/// case, spaces or hyphens, four-letter prefixes, run together) or a link to a paste on this
+/// server's hosts. It answers only whether that paste exists and where it lives. It is not a
+/// read: it burns nothing, counts nothing and never returns content or settings, so a private
+/// paste looks the same as a public one. A miss shares the 404 budget of every paste lookup
+/// (20 a minute, burst 10); text that is no address, or too long (a link over 512 bytes, three
+/// words over 64 bytes with their surrounding whitespace), is a 404 that costs nothing. It is a POST so that what was typed stays out of URLs and logs.
+#[utoipa::path(
+    post,
+    path = "/api/v1/lookup",
+    tag = "pastes",
+    request_body = LookupRequest,
+    responses(
+        (status = 200, description = "The paste exists.", body = LookupResponse),
+        (status = 404, description = "The text names no paste (`NOT_FOUND`).", body = ErrorBody),
+        (status = 413, description = "The body is over 4 KiB (`TOO_LARGE`).", body = ErrorBody),
+        (status = 422, description = "The body is not `{\"text\": \"...\"}` (`INVALID`).", body = ErrorBody),
+        (status = 429, description = "Too many misses from this address (`TOO_MANY_ATTEMPTS`); the general per-client API limit can also answer 429.", body = ErrorBody),
+    )
+)]
+async fn lookup(
+    State(st): State<AppState>,
+    ClientIp(ip): ClientIp,
+    base: BaseUrl,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<LookupRequest>,
+) -> ApiResult<LookupResponse> {
+    let hosts = home::own_hosts(&st, &headers);
+    let id = home::find_typed(&st, &body.text, &hosts, Some(ip), domain::now()).await?.ok_or(Error::NotFound)?;
+    let words = id.words();
+    let (url, short_url) = paste_urls(&st, &base, &words);
+    Ok(Json(LookupResponse { words, url, short_url }))
 }

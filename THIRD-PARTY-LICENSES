@@ -3118,7 +3118,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 MIT License (MIT)
 
 Used by:
-- ipnet 2.12.2
+- ipnet 2.12.3
 
 Copyright 2017 Juniper Networks, Inc.
 
@@ -3133,7 +3133,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 MIT License (MIT)
 
 Used by:
-- rand 0.10.4
+- rand 0.10.5
 
 Copyright 2018 Developers of the Rand project
 Copyright (c) 2014 The Rust Project Developers
@@ -4068,7 +4068,7 @@ MIT License (MIT)
 Used by:
 - aho-corasick 1.1.5
 - globset 0.4.21
-- memchr 2.8.3
+- memchr 2.8.4
 - walkdir 2.5.0
 
 The MIT License (MIT)

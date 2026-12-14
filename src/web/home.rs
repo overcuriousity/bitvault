@@ -207,7 +207,7 @@ async fn open(
 
 /// The host names a link to a paste here may carry: the one this request came to, which the host
 /// check has vouched for, `public_url`'s and `short_url`'s.
-fn own_hosts<'a>(st: &'a AppState, headers: &'a HeaderMap) -> Vec<&'a str> {
+pub(crate) fn own_hosts<'a>(st: &'a AppState, headers: &'a HeaderMap) -> Vec<&'a str> {
     let asked = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     asked.into_iter().chain([st.dep.public_host.as_str()]).chain(st.dep.short_host.as_deref()).collect()
 }
@@ -481,9 +481,8 @@ fn go_to(target: &str, htmx: bool) -> Response {
     }
 }
 
-/// The paste a box of plain text names, when the text is three paste words, or a link to a paste
-/// on one of `hosts`, and that paste exists. A lookup that finds nothing keeps its token, like a
-/// miss on `/open`.
+/// The paste a box of plain text names, when the box is for opening and not creating, and
+/// [`find_typed`] finds it.
 async fn existing_paste(
     st: &AppState,
     form: &Form,
@@ -494,7 +493,20 @@ async fn existing_paste(
     if form.create_only || form.content_container.is_some() {
         return Ok(None);
     }
-    let typed = words::link_words(&form.content, hosts).unwrap_or(&form.content);
+    find_typed(st, &form.content, hosts, ip, now).await
+}
+
+/// The paste that `text` names, when the text is three paste words, or a link to a paste on one
+/// of `hosts`, and that paste exists. Anything that is not an address finds nothing and costs
+/// nothing; a lookup that finds nothing keeps its token, like a miss on `/open`.
+pub(crate) async fn find_typed(
+    st: &AppState,
+    text: &str,
+    hosts: &[&str],
+    ip: Option<IpAddr>,
+    now: i64,
+) -> Result<Option<words::PasteId>, Error> {
+    let typed = words::link_words(text, hosts).unwrap_or(text);
     // Three words of at most eight letters, with room for separators and spaces around them.
     if typed.len() > 64 {
         return Ok(None);
