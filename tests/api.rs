@@ -874,7 +874,7 @@ async fn lookup_misses_and_foreign_links_are_404() {
 }
 
 #[tokio::test]
-async fn lookup_shares_the_box_budget() {
+async fn lookup_misses_spend_the_budget() {
     let app = app().await;
     let words = create(&app, json!({"content": "x"})).await;
     let mut limited = false;

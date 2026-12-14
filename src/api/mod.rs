@@ -883,7 +883,9 @@ async fn get_config(State(st): State<AppState>) -> Json<ConfigResponse> {
 #[serde(deny_unknown_fields)]
 pub struct LookupRequest {
     /// What a person typed or pasted: three paste words in any form the home page accepts, or a
-    /// link to a paste on this server. Text longer than 512 bytes finds nothing.
+    /// link to a paste on this server. A link may be up to 512 bytes; three words, including any
+    /// whitespace around them, up to 64 bytes. Longer text finds nothing and costs nothing, so
+    /// clients should trim surrounding whitespace.
     pub text: String,
 }
 
@@ -891,7 +893,8 @@ pub struct LookupRequest {
 pub struct LookupResponse {
     /// The paste's canonical three-word address.
     pub words: String,
-    /// The paste's full address on this request's origin.
+    /// The paste's full address on this server: its `public_url`, or the request's own host over
+    /// plain HTTP when none is configured.
     pub url: String,
     /// Its address on the short host, when one is configured.
     pub short_url: Option<String>,
@@ -904,8 +907,8 @@ pub struct LookupResponse {
 /// server's hosts. It answers only whether that paste exists and where it lives. It is not a
 /// read: it burns nothing, counts nothing and never returns content or settings, so a private
 /// paste looks the same as a public one. A miss shares the 404 budget of every paste lookup
-/// (20 a minute, burst 10); text that is no address, or over 512 bytes, is a 404 that costs
-/// nothing. It is a POST so that what was typed stays out of URLs and logs.
+/// (20 a minute, burst 10); text that is no address, or too long (a link over 512 bytes, three
+/// words over 64 bytes with their surrounding whitespace), is a 404 that costs nothing. It is a POST so that what was typed stays out of URLs and logs.
 #[utoipa::path(
     post,
     path = "/api/v1/lookup",
@@ -916,7 +919,7 @@ pub struct LookupResponse {
         (status = 404, description = "The text names no paste (`NOT_FOUND`).", body = ErrorBody),
         (status = 413, description = "The body is over 4 KiB (`TOO_LARGE`).", body = ErrorBody),
         (status = 422, description = "The body is not `{\"text\": \"...\"}` (`INVALID`).", body = ErrorBody),
-        (status = 429, description = "Too many misses from this address (`TOO_MANY_ATTEMPTS`).", body = ErrorBody),
+        (status = 429, description = "Too many misses from this address (`TOO_MANY_ATTEMPTS`); the general per-client API limit can also answer 429.", body = ErrorBody),
     )
 )]
 async fn lookup(
