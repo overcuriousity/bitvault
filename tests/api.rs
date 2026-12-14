@@ -121,7 +121,13 @@ async fn every_route_is_in_the_openapi_spec_and_vice_versa() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["/api/v1/health", "/api/v1/pastes", "/api/v1/pastes/{words}", "/api/v1/pastes/{words}/files/{position}"]
+        [
+            "/api/v1/config",
+            "/api/v1/health",
+            "/api/v1/pastes",
+            "/api/v1/pastes/{words}",
+            "/api/v1/pastes/{words}/files/{position}"
+        ]
     );
     for (path, item) in paths {
         let documented: Vec<String> = item.as_object().unwrap().keys().map(|m| m.to_uppercase()).collect();
@@ -210,18 +216,95 @@ async fn multipart_header_blocks_are_capped_for_the_api_too() {
     assert_eq!(error_code(res).await, "TOO_LARGE");
 }
 
+/// The parts of a Secret create, in the order the API needs them.
+fn secret_parts<'a>(
+    container: &'a [u8],
+    vsalt_hex: &'a str,
+    verifier_hex: &'a str,
+) -> Vec<(&'a str, Option<&'a str>, &'a [u8])> {
+    vec![
+        ("privacy", None, b"secret"),
+        ("content_container", Some("content"), container),
+        ("verifier_salt", None, vsalt_hex.as_bytes()),
+        ("verifier", None, verifier_hex.as_bytes()),
+    ]
+}
+
 #[tokio::test]
-async fn secret_cannot_be_created_through_the_api() {
+async fn secret_can_be_created_through_the_api_as_multipart() {
     let app = app().await;
-    let res = send_json(&app, "POST", "/api/v1/pastes", &json!({"content": "x", "privacy": "secret"}), &[]).await;
+    let envelope = br#"{"text":"hello","files":["a.txt"]}"#;
+    let container = crypto::seal_alg2_for_tests(SECRET_PASSWORD, &[7; 16], PBKDF2_ITERATIONS, envelope);
+    let file = crypto::seal_alg2_for_tests(SECRET_PASSWORD, &[8; 16], PBKDF2_ITERATIONS, b"file body");
+    let vsalt = hex::encode([9u8; 16]);
+    let verifier = hex::encode(crypto::browser_verifier(SECRET_PASSWORD, &[9; 16]));
+    let parts: &[(&str, Option<&str>, &[u8])] = &[
+        ("privacy", None, b"secret"),
+        ("expiry", None, b"1hour"),
+        ("content_container", Some("content"), &container),
+        ("verifier_salt", None, vsalt.as_bytes()),
+        ("verifier", None, verifier.as_bytes()),
+        ("file", Some(""), &file),
+    ];
+    let res = post_multipart(&app, parts).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let body = json_of(res).await;
+    assert_eq!(body["privacy"], "secret");
+    let words = body["words"].as_str().unwrap();
+    let read = json_of(get(&app, &format!("/api/v1/pastes/{words}"), &[]).await).await;
+    assert_eq!(read["encrypted"], true);
+    assert_eq!(STANDARD.decode(read["content"].as_str().unwrap()).unwrap(), container);
+    assert_eq!(crypto::open_alg2(SECRET_PASSWORD, &container).unwrap(), envelope);
+    assert_eq!(read["files"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn secret_api_create_without_container_is_refused() {
+    let app = app().await;
+    let res = post_multipart(&app, &[("privacy", None, b"secret"), ("content", None, b"plaintext")]).await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(error_code(res).await, "INVALID");
-    let res = post_multipart(&app, &[("privacy", None, b"secret"), ("file", Some("a"), b"x")]).await;
+}
+
+#[tokio::test]
+async fn secret_in_a_json_body_is_still_refused() {
+    let app = app().await;
+    let res = send_json(&app, "POST", "/api/v1/pastes", &json!({"content": "x", "privacy": "secret"}), &[]).await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(error_code(res).await, "INVALID");
     let secret_default = app_with("[app]\ndefault_privacy = \"secret\"\n").await;
     let res = send_json(&secret_default, "POST", "/api/v1/pastes", &json!({"content": "x"}), &[]).await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn secret_api_create_refuses_weak_containers() {
+    let app = app().await;
+    let weak = crypto::seal_alg2_for_tests(SECRET_PASSWORD, &[7; 16], 1_000, br#"{"text":"s"}"#);
+    let vsalt = hex::encode(VERIFIER_SALT);
+    let verifier = hex::encode(crypto::browser_verifier(SECRET_PASSWORD, &VERIFIER_SALT));
+    let res = post_multipart(&app, &secret_parts(&weak, &vsalt, &verifier)).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error_code(res).await, "UNSUPPORTED_FORMAT");
+}
+
+#[tokio::test]
+async fn secret_api_create_needs_https() {
+    let mut app = app_with("insecure_http = true\nbind = \"0.0.0.0:8080\"\n").await;
+    app.origin = ("192.168.1.5:8080".into(), "http://192.168.1.5:8080".into());
+    let container = crypto::seal_alg2_for_tests(SECRET_PASSWORD, &[7; 16], PBKDF2_ITERATIONS, br#"{"text":"s"}"#);
+    let vsalt = hex::encode(VERIFIER_SALT);
+    let verifier = hex::encode(crypto::browser_verifier(SECRET_PASSWORD, &VERIFIER_SALT));
+    let r = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/v1/pastes")
+        .header(header::HOST, "192.168.1.5:8080")
+        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={}", support::BOUNDARY))
+        .body(Body::from(multipart_body(&secret_parts(&container, &vsalt, &verifier))))
+        .unwrap();
+    let res = app.send(r).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(json_of(res).await["error"]["message"].as_str().unwrap().contains("Secret pastes need https."));
 }
 
 #[tokio::test]
@@ -288,6 +371,9 @@ async fn the_uploader_password_comes_from_its_header() {
     let res =
         send_json(&app, "POST", "/api/v1/pastes", &json!({"content": "x"}), &[("x-uploader-password", "up")]).await;
     assert_eq!(res.status(), StatusCode::CREATED);
+    let res = post_multipart(&app, &[("privacy", None, b"secret")]).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(res).await, "FORBIDDEN");
 }
 
 #[tokio::test]
@@ -611,4 +697,121 @@ async fn wrong_uploader_passwords_count_as_failed_attempts() {
     }
     let res = send_json(&app, "POST", "/api/v1/pastes", &body, &[("x-uploader-password", "wrong")]).await;
     assert_eq!(error_code(res).await, "TOO_MANY_ATTEMPTS");
+}
+
+#[tokio::test]
+async fn config_lists_what_the_create_form_offers() {
+    let app = app_with("[app]\nuploader_password = \"up\"\nmax_expiry = \"1week\"\n").await;
+    let res = get(&app, "/api/v1/config", &[]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let c = json_of(res).await;
+    assert_eq!(c["uploader_password_required"], true);
+    assert!(!c.to_string().contains("\"up\""), "never the password itself");
+    let expiry: Vec<_> = c["expiry_choices"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(expiry, ["1min", "10min", "1hour", "24hour", "3days", "1week"]);
+    assert!(expiry.contains(&c["default_expiry"].as_str().unwrap()));
+    assert!(c["privacy_levels"].as_array().unwrap().iter().any(|v| v == "secret"));
+    assert_eq!(c["kdf_iterations"], 600_000);
+    assert_eq!(c["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(c["syntax_choices"][0]["value"], "auto");
+}
+
+#[tokio::test]
+async fn config_leaves_out_secret_over_plain_http() {
+    let app = app_with("insecure_http = true\nbind = \"0.0.0.0:8080\"\n").await;
+    let c = json_of(get(&app, "/api/v1/config", &[]).await).await;
+    let levels = c["privacy_levels"].as_array().unwrap();
+    assert!(!levels.is_empty());
+    assert!(!levels.iter().any(|v| v == "secret"));
+}
+
+/// A valid sealed container with its verifier salt and verifier, as hex.
+fn sealed_secret() -> (Vec<u8>, String, String) {
+    let container = crypto::seal_alg2_for_tests(SECRET_PASSWORD, &[7; 16], PBKDF2_ITERATIONS, br#"{"text":"s"}"#);
+    let vsalt = hex::encode(VERIFIER_SALT);
+    let verifier = hex::encode(crypto::browser_verifier(SECRET_PASSWORD, &VERIFIER_SALT));
+    (container, vsalt, verifier)
+}
+
+async fn assert_invalid(res: Response<Body>) -> String {
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let v = json_of(res).await;
+    assert_eq!(v["error"]["code"], "INVALID", "{v}");
+    v["error"]["message"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn secret_api_create_refuses_a_malformed_verifier_or_salt() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    let short = &verifier[..63];
+    let non_hex = "z".repeat(64);
+    let short_salt = &vsalt[..31];
+    let non_hex_salt = "z".repeat(32);
+    for (salt, ver) in
+        [(&vsalt[..], short), (&vsalt[..], &non_hex), (short_salt, &verifier), (&non_hex_salt, &verifier)]
+    {
+        let msg = assert_invalid(post_multipart(&app, &secret_parts(&container, salt, ver)).await).await;
+        assert!(!msg.contains("browser"), "{msg}");
+    }
+}
+
+#[tokio::test]
+async fn secret_api_create_names_what_is_missing() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    let no_container = assert_invalid(post_multipart(&app, &[("privacy", None, b"secret")]).await).await;
+    assert!(no_container.contains("encrypted"), "{no_container}");
+    for drop in ["verifier_salt", "verifier"] {
+        let parts: Vec<_> = secret_parts(&container, &vsalt, &verifier).into_iter().filter(|p| p.0 != drop).collect();
+        let msg = assert_invalid(post_multipart(&app, &parts).await).await;
+        assert_eq!(msg, "A secret paste needs content_container, verifier_salt and verifier.");
+    }
+}
+
+#[tokio::test]
+async fn secret_api_create_refuses_plaintext_metadata() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    for extra in [("content", "plain words"), ("syntax", "rs"), ("password", "pw")] {
+        let mut parts = secret_parts(&container, &vsalt, &verifier);
+        parts.insert(1, (extra.0, None, extra.1.as_bytes()));
+        assert_invalid(post_multipart(&app, &parts).await).await;
+    }
+    // The browser's own parts are accepted, empty optional fields included.
+    let mut parts = secret_parts(&container, &vsalt, &verifier);
+    parts.insert(1, ("uploader_password", None, b""));
+    assert_eq!(post_multipart(&app, &parts).await.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn secret_api_create_refuses_unsealed_files() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    let mut parts = secret_parts(&container, &vsalt, &verifier);
+    parts.push(("file", Some(""), b"plain text, not a container"));
+    let res = post_multipart(&app, &parts).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error_code(res).await, "UNSUPPORTED_FORMAT");
+}
+
+#[tokio::test]
+async fn secret_api_create_keeps_the_read_limit() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    let mut parts = secret_parts(&container, &vsalt, &verifier);
+    parts.insert(1, ("burn_after_reads", None, b"3"));
+    let res = post_multipart(&app, &parts).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let words = json_of(res).await["words"].as_str().unwrap().to_owned();
+    let read = json_of(get(&app, &format!("/api/v1/pastes/{words}"), &[]).await).await;
+    assert_eq!(read["burn_after_reads"], 3);
+}
+
+#[tokio::test]
+async fn config_offers_only_plain_without_highlighting() {
+    let app = app_with("[app]\nhighlight = false\n").await;
+    let c = json_of(get(&app, "/api/v1/config", &[]).await).await;
+    let values: Vec<_> = c["syntax_choices"].as_array().unwrap().iter().map(|v| v["value"].as_str().unwrap()).collect();
+    assert_eq!(values, ["plain"]);
 }

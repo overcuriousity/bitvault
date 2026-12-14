@@ -2,6 +2,17 @@
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are CalVer `YYYY.M.N`.
 
+## [2026.12.1]
+
+### Added
+
+- The API creates Secret pastes from containers sealed by the client (multipart only), for native clients; such a create carries no plaintext `content`, `syntax` or `password`.
+- `GET /api/v1/config` lists the privacy levels, expiry choices, defaults and limits this server offers.
+
+### Security
+
+- serde_json 1.0.157 (RUSTSEC-2026-0649). pin-project-lite, serde and sha2 moved to releases that are not yanked.
+
 ## [2026.11.8]
 
 ### Changed

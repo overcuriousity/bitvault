@@ -51,7 +51,7 @@ minute with a burst of 5. Lookups of words that match no paste (404) count separ
 minute with a burst of 10; once they run out, every paste lookup from that address gets 429.
 
 Passwords travel in headers, never in URLs: `X-Paste-Password` opens, edits and deletes private \
-pastes; `X-Paste-Verifier` (64 hex characters, derived in the browser) deletes a secret paste; \
+pastes; `X-Paste-Verifier` (64 hex characters, derived by the client) deletes a secret paste; \
 `X-Paste-Grant` carries the `grant` from a paste read to its file downloads; `X-Uploader-Password` is needed to create when the server sets an uploader password.
 
 Errors are JSON `{\"error\": {\"code\": \"...\", \"message\": \"...\"}}`, where `message` is one \
@@ -82,6 +82,7 @@ fn assemble() -> (Routes, utoipa::openapi::OpenApi) {
         .routes(routes!(get_paste, delete_paste))
         .routes(routes!(get_file))
         .routes(routes!(health))
+        .routes(routes!(get_config))
         .split_for_parts();
     spec.merge(upload_spec);
     spec.merge(edit_spec);
@@ -275,7 +276,8 @@ pub struct CreateRequest {
     #[serde(default)]
     pub content: String,
     /// `public`, `unlisted`, `readonly` or `private`, among the levels the server offers. `secret`
-    /// is refused: only the browser can encrypt a secret paste.
+    /// is refused in JSON, which would carry the plaintext; send it as multipart with an encrypted
+    /// container.
     #[schema(example = "unlisted")]
     pub privacy: Option<String>,
     /// One of `1min`, `10min`, `1hour`, `24hour`, `3days`, `1week`, `1month`, `6months`, `1year`,
@@ -308,7 +310,14 @@ struct CreateForm {
     /// `true` or `on`; absent means the server's `editable` setting.
     editable: Option<String>,
     password: Option<String>,
-    /// Any number of files, each with a file name.
+    /// Secret pastes only, after `privacy` and its options and before any `file`: the sealed
+    /// envelope as a file part.
+    content_container: Option<FileBytes>,
+    /// Secret pastes only: 32 hex characters, after `content_container`.
+    verifier_salt: Option<String>,
+    /// Secret pastes only: 64 hex characters, after `verifier_salt`.
+    verifier: Option<String>,
+    /// Any number of files, each with a file name; for secret pastes sealed, with an empty one.
     file: Option<Vec<FileBytes>>,
 }
 
@@ -357,8 +366,20 @@ pub struct CreateResponse {
 ///
 /// Send `application/json`, or `multipart/form-data` to attach files. In a multipart body the
 /// order of parts is part of the contract: `privacy` must come before the first `file` part,
-/// because files are stored (and encrypted, for private pastes) while they stream in. Secret
-/// pastes cannot be created here; they are encrypted in the browser on the home page.
+/// because files are stored (and encrypted, for private pastes) while they stream in.
+///
+/// A secret paste is encrypted by the client and only accepted as multipart, never as JSON. After
+/// `privacy=secret` and the optional `expiry` and `burn_after_reads` come `content_container`
+/// (a file part: the sealed text envelope in the browser's container format), `verifier_salt`
+/// (32 hex characters) and `verifier` (64 hex characters), then any number of sealed `file` parts
+/// with an empty file name. Containers with weak key derivation are refused (`UNSUPPORTED_FORMAT`).
+/// Secret pastes need https.
+///
+/// A container is a BVC algorithm 2 container: AES-256-GCM under a PBKDF2-HMAC-SHA256 key (the
+/// `kdf_iterations` of `/api/v1/config`, a 16-byte salt). The verifier is an HMAC-SHA256 over
+/// `bitvault-delete`, keyed with the second 32 bytes of the 64-byte PBKDF2 output; see
+/// `assets/js/crypto.js`. A Secret create carries no plaintext metadata: `content`, `syntax` and
+/// `password` are refused (`INVALID`).
 #[utoipa::path(
     post,
     path = "/api/v1/pastes",
@@ -372,7 +393,7 @@ pub struct CreateResponse {
         (status = 201, description = "Created.", body = CreateResponse),
         (status = 403, description = "The uploader password is missing or wrong (`FORBIDDEN`).", body = ErrorBody),
         (status = 413, description = "The body is too large (`TOO_LARGE`).", body = ErrorBody),
-        (status = 422, description = "A field is invalid, or `privacy` is `secret` (`INVALID`).", body = ErrorBody),
+        (status = 422, description = "A field is invalid, or `privacy` is `secret` in a JSON body without its container parts, or with `content`, `syntax` or `password` (`INVALID`), or a container is too weak (`UNSUPPORTED_FORMAT`).", body = ErrorBody),
         (status = 429, description = "Too many creates from this address (`TOO_MANY_ATTEMPTS`).", body = ErrorBody),
     )
 )]
@@ -383,7 +404,7 @@ async fn create_paste(
 ) -> Result<(StatusCode, Json<CreateResponse>), ApiError> {
     let ip = req.extensions().get::<ClientIp>().map(|c| c.0);
     home::check_uploader(&st, ip, req.headers().get(UPLOADER_HEADER).map(HeaderValue::as_bytes))?;
-    let rules = CreateRules { uploader_checked: true, allow_secret: false, default_editable: st.cfg.app.editable };
+    let rules = CreateRules { uploader_checked: true, allow_secret: true, default_editable: st.cfg.app.editable };
     // Media types are case-insensitive.
     let content_type =
         req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
@@ -396,7 +417,9 @@ async fn create_paste(
         let body: CreateRequest = serde_json::from_slice(&bytes).map_err(|_| {
             invalid("The JSON body does not match this endpoint. Check it against /docs and try again.")
         })?;
-        (body.into_form()?.into_new(&st, rules)?, None)
+        // A JSON body would carry a secret paste's plaintext, so it never gets one.
+        let json_rules = CreateRules { allow_secret: false, ..rules };
+        (body.into_form()?.into_new(&st, json_rules)?, None)
     } else {
         return Err(invalid("Send the paste as application/json or multipart/form-data.").into());
     };
@@ -776,4 +799,75 @@ pub struct HealthResponse {
 #[utoipa::path(get, path = "/api/v1/health", tag = "pastes", responses((status = 200, body = HealthResponse)))]
 async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok".to_owned(), version: env!("CARGO_PKG_VERSION").to_owned() })
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SyntaxChoice {
+    pub value: String,
+    pub label: String,
+}
+
+/// The create options this server offers. Never the uploader password itself.
+#[derive(Serialize, ToSchema)]
+pub struct ConfigResponse {
+    /// The instance's title.
+    pub title: String,
+    /// The server's version.
+    pub version: String,
+    /// The levels a create may use now; no `secret` over plain HTTP.
+    pub privacy_levels: Vec<String>,
+    /// The level used when a create names none.
+    pub default_privacy: String,
+    /// The expiries a create may use now, already capped at the server's `max_expiry`.
+    pub expiry_choices: Vec<String>,
+    /// The expiry used when a create names none.
+    pub default_expiry: String,
+    /// The read limit used when a create names none; 0 means no limit.
+    pub default_burn_after: u32,
+    /// The server's switch for editing by others; it never applies to Secret or Read-only pastes.
+    pub editable: bool,
+    /// The syntax values a create may use; only `plain` when highlighting is off.
+    pub syntax_choices: Vec<SyntaxChoice>,
+    /// Whether creates need the `X-Uploader-Password` header.
+    pub uploader_password_required: bool,
+    /// The https base of a second host that serves short addresses, not the address of a paste.
+    pub short_url: Option<String>,
+    /// The size limit for all files of one create request together, in MiB (1 MiB is 1 << 20 bytes).
+    pub max_file_mb: u64,
+    /// The size limit for the plaintext of each file in a Secret paste, in MiB.
+    pub max_secret_file_mb: u64,
+    /// The limit for a paste's plaintext `content` in bytes; a Secret paste's envelope has its own larger cap.
+    pub text_limit_bytes: u64,
+    /// The PBKDF2 iteration count a Secret paste's container should use; the server accepts 600 000 to 6 000 000.
+    pub kdf_iterations: u32,
+}
+
+/// The create options this server offers, for clients that build their own form.
+#[utoipa::path(get, path = "/api/v1/config", tag = "pastes", responses((status = 200, body = ConfigResponse)))]
+async fn get_config(State(st): State<AppState>) -> Json<ConfigResponse> {
+    let app = &st.cfg.app;
+    // `offers` already drops secret over plain HTTP, so the form's secret flag is just true.
+    let privacy_levels = home::offered_privacy(&st.cfg, true).into_iter().map(|p| p.as_str().to_owned()).collect();
+    let expiry_choices = home::offered_expiry(app).into_iter().map(|e| e.as_str().to_owned()).collect();
+    let syntax_choices = home::syntax_options(app, home::offered_syntax(app))
+        .into_iter()
+        .map(|(value, label, _)| SyntaxChoice { value, label })
+        .collect();
+    Json(ConfigResponse {
+        title: app.title.clone(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        privacy_levels,
+        default_privacy: app.default_privacy.clone(),
+        expiry_choices,
+        default_expiry: app.default_expiry.clone(),
+        default_burn_after: app.default_burn_after,
+        editable: app.editable,
+        syntax_choices,
+        uploader_password_required: app.uploader_password.is_some(),
+        short_url: app.short_url.clone(),
+        max_file_mb: app.max_file_mb,
+        max_secret_file_mb: app.max_secret_file_mb,
+        text_limit_bytes: TEXT_LIMIT as u64,
+        kdf_iterations: crate::domain::crypto::PBKDF2_ITERATIONS,
+    })
 }

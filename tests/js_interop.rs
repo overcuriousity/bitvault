@@ -2,7 +2,9 @@
 
 //! The browser format both ways: `alg2.json` is written by `assets/js/crypto.test.mjs`
 //! (`node --test 'assets/js/*.test.mjs'`) and opened here; `rust-alg2.json` is written here once
-//! and opened by the JavaScript tests.
+//! and opened by the JavaScript tests. `kotlin-alg2.json` is written by the Android app's BvcTest
+//! (bitvault-android, `BITVAULT_WRITE_FIXTURES=1 ./gradlew :app:testDebugUnitTest --tests '*writes_kotlin_fixture*'`)
+//! and opened here and by the JavaScript tests.
 
 mod support;
 
@@ -140,6 +142,18 @@ fn containers_sealed_in_rust_are_kept_for_the_javascript_tests() {
         std::fs::write(&path, serde_json::to_string_pretty(&fixture).unwrap() + "\n").unwrap();
     }
     let f: RustFixture = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for c in &f.cases {
+        assert_eq!(crypto::open_alg2(&f.password, &b64(&c.container_b64)).unwrap(), b64(&c.plain_b64));
+    }
+    assert_eq!(hex::encode(crypto::browser_verifier(&f.password, &salt(&f.verifier_salt_hex))), f.verifier_hex);
+}
+
+#[test]
+fn opens_the_kotlin_fixture() {
+    let path = fixture_path("kotlin-alg2.json");
+    let f: RustFixture = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(!f.password.is_ascii());
+    assert!(f.cases.len() >= 3);
     for c in &f.cases {
         assert_eq!(crypto::open_alg2(&f.password, &b64(&c.container_b64)).unwrap(), b64(&c.plain_b64));
     }

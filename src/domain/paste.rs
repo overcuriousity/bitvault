@@ -371,7 +371,7 @@ async fn prepare(new: NewPaste, has_files: bool, dek: Option<&Dek>) -> Result<St
         Privacy::Secret => {
             let Some(parts) = new.secret else {
                 return Err(Error::Invalid(
-                    "A secret paste must be encrypted in the browser. Enable JavaScript.".into(),
+                    "A secret paste must be encrypted before it is sent. Enable JavaScript, or use a client that encrypts.".into(),
                 ));
             };
             crypto::check_browser_container(&parts.container)?;
