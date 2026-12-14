@@ -124,6 +124,7 @@ async fn every_route_is_in_the_openapi_spec_and_vice_versa() {
         [
             "/api/v1/config",
             "/api/v1/health",
+            "/api/v1/lookup",
             "/api/v1/pastes",
             "/api/v1/pastes/{words}",
             "/api/v1/pastes/{words}/files/{position}"
@@ -814,4 +815,110 @@ async fn config_offers_only_plain_without_highlighting() {
     let c = json_of(get(&app, "/api/v1/config", &[]).await).await;
     let values: Vec<_> = c["syntax_choices"].as_array().unwrap().iter().map(|v| v["value"].as_str().unwrap()).collect();
     assert_eq!(values, ["plain"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lookup
+
+async fn lookup(app: &App, text: &str) -> Response<Body> {
+    send_json(app, "POST", "/api/v1/lookup", &json!({ "text": text }), &[]).await
+}
+
+#[tokio::test]
+async fn lookup_finds_a_paste_in_every_form_the_box_accepts() {
+    let app = app().await;
+    let words = create(&app, json!({"content": "hello"})).await;
+    let parts: Vec<&str> = words.split('-').collect();
+    let short = parts.iter().map(|p| &p[..p.len().min(4)]).collect::<Vec<_>>().join("-");
+    let forms = [
+        words.clone(),
+        words.to_uppercase(),
+        parts.join(" "),
+        short,
+        parts.concat(),
+        format!("https://localhost:8080/{words}"),
+        format!("http://localhost:8080/{words}/"),
+    ];
+    for text in forms {
+        let res = lookup(&app, &text).await;
+        assert_eq!(res.status(), StatusCode::OK, "{text}");
+        let v = json_of(res).await;
+        assert_eq!(v["words"], words, "{text}");
+        assert!(v["url"].as_str().unwrap().ends_with(&format!("/{words}")), "{v}");
+    }
+}
+
+#[tokio::test]
+async fn lookup_is_not_a_read() {
+    let app = app().await;
+    let words = create(&app, json!({"content": "once", "burn_after_reads": 1})).await;
+    for _ in 0..2 {
+        assert_eq!(lookup(&app, &words).await.status(), StatusCode::OK);
+    }
+    let res = get(&app, &format!("/api/v1/pastes/{words}"), &[]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_of(res).await["burned"], true);
+}
+
+#[tokio::test]
+async fn lookup_misses_and_foreign_links_are_404() {
+    let app = app().await;
+    let words = create(&app, json!({"content": "x"})).await;
+    for text in
+        ["abandon-ability-able".to_owned(), "just some prose".to_owned(), format!("https://elsewhere.example/{words}")]
+    {
+        let res = lookup(&app, &text).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{text}");
+        assert_eq!(error_code(res).await, "NOT_FOUND");
+    }
+}
+
+#[tokio::test]
+async fn lookup_shares_the_box_budget() {
+    let app = app().await;
+    let words = create(&app, json!({"content": "x"})).await;
+    let mut limited = false;
+    for _ in 0..30 {
+        let res = lookup(&app, "abandon-ability-able").await;
+        if res.status() == StatusCode::TOO_MANY_REQUESTS {
+            assert_eq!(error_code(res).await, "TOO_MANY_ATTEMPTS");
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited);
+    let res = lookup(&app, &words).await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn lookup_reveals_only_the_address() {
+    let app = app().await;
+    let words = create(&app, json!({"content": "x", "privacy": "private", "password": "pw-1234567"})).await;
+    let res = lookup(&app, &words).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = json_of(res).await;
+    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["short_url", "url", "words"]);
+}
+
+#[tokio::test]
+async fn lookup_refuses_unknown_fields_and_long_text() {
+    let app = app().await;
+    let words = create(&app, json!({"content": "x"})).await;
+    let res = send_json(&app, "POST", "/api/v1/lookup", &json!({"text": "x", "privacy": "y"}), &[]).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let long = "a".repeat(600);
+    for _ in 0..10 {
+        assert_eq!(lookup(&app, &long).await.status(), StatusCode::NOT_FOUND);
+    }
+    assert_eq!(lookup(&app, &words).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn config_announces_lookup() {
+    let app = app().await;
+    let v = json_of(get(&app, "/api/v1/config", &[]).await).await;
+    assert_eq!(v["lookup"], true);
 }
