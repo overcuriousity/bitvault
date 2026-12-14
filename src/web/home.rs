@@ -117,6 +117,11 @@ pub(crate) fn offered_expiry(app: &AppConfig) -> Vec<Expiry> {
     Expiry::ALL.into_iter().filter(|e| expiry::allowed(app, *e)).collect()
 }
 
+/// The syntax a create form preselects: none (Automatic) while highlighting is on, else `plain`.
+pub(crate) fn offered_syntax(app: &AppConfig) -> Option<&'static str> {
+    if app.highlight { None } else { Some(highlight::PLAIN) }
+}
+
 pub(super) fn create_options(cfg: &Config, selected: Privacy, secret: bool, show_syntax: bool) -> Options {
     let app = &cfg.app;
     let offered_levels = offered_privacy(cfg, secret);
@@ -139,11 +144,7 @@ pub(super) fn create_options(cfg: &Config, selected: Privacy, secret: bool, show
     Options {
         privacy_groups,
         expiry_options,
-        syntax_options: if show_syntax {
-            syntax_options(app, if app.highlight { None } else { Some(highlight::PLAIN) })
-        } else {
-            Vec::new()
-        },
+        syntax_options: if show_syntax { syntax_options(app, offered_syntax(app)) } else { Vec::new() },
         default_burn: app.default_burn_after,
         secret,
         show_syntax,
@@ -322,7 +323,7 @@ fn hex_array<const N: usize>(value: &[u8]) -> Result<[u8; N], Error> {
     hex::decode(value.trim_ascii())
         .ok()
         .and_then(|v| <[u8; N]>::try_from(v).ok())
-        .ok_or_else(|| invalid("The browser sent an incomplete secret paste. Reload the page and try again."))
+        .ok_or_else(|| invalid("The secret paste's verifier is malformed. Encrypt it again and try again."))
 }
 
 pub(crate) fn parse_privacy(value: &str) -> Result<Privacy, Error> {
@@ -415,8 +416,17 @@ impl Form {
             Some(e) => e,
             None => Expiry::parse(&app.default_expiry).ok_or_else(|| Error::internal("default_expiry is invalid"))?,
         };
-        let secret = match (privacy, self.content_container, self.verifier_salt, self.verifier) {
-            (Privacy::Secret, Some(container), Some(verifier_salt), Some(verifier)) => {
+        let secret = match (privacy, self.content_container) {
+            // No container at all: the paste layer says the paste must be encrypted first.
+            (Privacy::Secret, Some(container)) => {
+                let (Some(verifier_salt), Some(verifier)) = (self.verifier_salt, self.verifier) else {
+                    return Err(invalid("A secret paste needs content_container, verifier_salt and verifier."));
+                };
+                if !self.content.is_empty() || self.syntax.is_some() || self.password.is_some() {
+                    return Err(invalid(
+                        "A secret paste carries no plaintext content, syntax or password; put the text in content_container.",
+                    ));
+                }
                 Some(SecretParts { container, verifier_salt, verifier })
             }
             _ => None,

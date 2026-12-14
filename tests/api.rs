@@ -724,3 +724,94 @@ async fn config_leaves_out_secret_over_plain_http() {
     assert!(!levels.is_empty());
     assert!(!levels.iter().any(|v| v == "secret"));
 }
+
+/// A valid sealed container with its verifier salt and verifier, as hex.
+fn sealed_secret() -> (Vec<u8>, String, String) {
+    let container = crypto::seal_alg2_for_tests(SECRET_PASSWORD, &[7; 16], PBKDF2_ITERATIONS, br#"{"text":"s"}"#);
+    let vsalt = hex::encode(VERIFIER_SALT);
+    let verifier = hex::encode(crypto::browser_verifier(SECRET_PASSWORD, &VERIFIER_SALT));
+    (container, vsalt, verifier)
+}
+
+async fn assert_invalid(res: Response<Body>) -> String {
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let v = json_of(res).await;
+    assert_eq!(v["error"]["code"], "INVALID", "{v}");
+    v["error"]["message"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn secret_api_create_refuses_a_malformed_verifier_or_salt() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    let short = &verifier[..63];
+    let non_hex = "z".repeat(64);
+    let short_salt = &vsalt[..31];
+    let non_hex_salt = "z".repeat(32);
+    for (salt, ver) in
+        [(&vsalt[..], short), (&vsalt[..], &non_hex), (short_salt, &verifier), (&non_hex_salt, &verifier)]
+    {
+        let msg = assert_invalid(post_multipart(&app, &secret_parts(&container, salt, ver)).await).await;
+        assert!(!msg.contains("browser"), "{msg}");
+    }
+}
+
+#[tokio::test]
+async fn secret_api_create_names_what_is_missing() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    let no_container = assert_invalid(post_multipart(&app, &[("privacy", None, b"secret")]).await).await;
+    assert!(no_container.contains("encrypted"), "{no_container}");
+    for drop in ["verifier_salt", "verifier"] {
+        let parts: Vec<_> = secret_parts(&container, &vsalt, &verifier).into_iter().filter(|p| p.0 != drop).collect();
+        let msg = assert_invalid(post_multipart(&app, &parts).await).await;
+        assert_eq!(msg, "A secret paste needs content_container, verifier_salt and verifier.");
+    }
+}
+
+#[tokio::test]
+async fn secret_api_create_refuses_plaintext_metadata() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    for extra in [("content", "plain words"), ("syntax", "rs"), ("password", "pw")] {
+        let mut parts = secret_parts(&container, &vsalt, &verifier);
+        parts.insert(1, (extra.0, None, extra.1.as_bytes()));
+        assert_invalid(post_multipart(&app, &parts).await).await;
+    }
+    // The browser's own parts are accepted, empty optional fields included.
+    let mut parts = secret_parts(&container, &vsalt, &verifier);
+    parts.insert(1, ("uploader_password", None, b""));
+    assert_eq!(post_multipart(&app, &parts).await.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn secret_api_create_refuses_unsealed_files() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    let mut parts = secret_parts(&container, &vsalt, &verifier);
+    parts.push(("file", Some(""), b"plain text, not a container"));
+    let res = post_multipart(&app, &parts).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error_code(res).await, "UNSUPPORTED_FORMAT");
+}
+
+#[tokio::test]
+async fn secret_api_create_keeps_the_read_limit() {
+    let app = app().await;
+    let (container, vsalt, verifier) = sealed_secret();
+    let mut parts = secret_parts(&container, &vsalt, &verifier);
+    parts.insert(1, ("burn_after_reads", None, b"3"));
+    let res = post_multipart(&app, &parts).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let words = json_of(res).await["words"].as_str().unwrap().to_owned();
+    let read = json_of(get(&app, &format!("/api/v1/pastes/{words}"), &[]).await).await;
+    assert_eq!(read["burn_after_reads"], 3);
+}
+
+#[tokio::test]
+async fn config_offers_only_plain_without_highlighting() {
+    let app = app_with("[app]\nhighlight = false\n").await;
+    let c = json_of(get(&app, "/api/v1/config", &[]).await).await;
+    let values: Vec<_> = c["syntax_choices"].as_array().unwrap().iter().map(|v| v["value"].as_str().unwrap()).collect();
+    assert_eq!(values, ["plain"]);
+}

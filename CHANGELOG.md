@@ -6,7 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
-- The API creates Secret pastes from containers sealed by the client (multipart only), for native clients.
+- The API creates Secret pastes from containers sealed by the client (multipart only), for native clients; such a create carries no plaintext `content`, `syntax` or `password`.
 - `GET /api/v1/config` lists the privacy levels, expiry choices, defaults and limits this server offers.
 
 ### Security

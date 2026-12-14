@@ -374,6 +374,12 @@ pub struct CreateResponse {
 /// (32 hex characters) and `verifier` (64 hex characters), then any number of sealed `file` parts
 /// with an empty file name. Containers with weak key derivation are refused (`UNSUPPORTED_FORMAT`).
 /// Secret pastes need https.
+///
+/// A container is a BVC algorithm 2 container: AES-256-GCM under a PBKDF2-HMAC-SHA256 key (the
+/// `kdf_iterations` of `/api/v1/config`, a 16-byte salt). The verifier is an HMAC-SHA256 over
+/// `bitvault-delete`, keyed with the second 32 bytes of the 64-byte PBKDF2 output; see
+/// `assets/js/crypto.js`. A Secret create carries no plaintext metadata: `content`, `syntax` and
+/// `password` are refused (`INVALID`).
 #[utoipa::path(
     post,
     path = "/api/v1/pastes",
@@ -387,7 +393,7 @@ pub struct CreateResponse {
         (status = 201, description = "Created.", body = CreateResponse),
         (status = 403, description = "The uploader password is missing or wrong (`FORBIDDEN`).", body = ErrorBody),
         (status = 413, description = "The body is too large (`TOO_LARGE`).", body = ErrorBody),
-        (status = 422, description = "A field is invalid, or `privacy` is `secret` in a JSON body or without its container parts (`INVALID`), or a container is too weak (`UNSUPPORTED_FORMAT`).", body = ErrorBody),
+        (status = 422, description = "A field is invalid, or `privacy` is `secret` in a JSON body without its container parts, or with `content`, `syntax` or `password` (`INVALID`), or a container is too weak (`UNSUPPORTED_FORMAT`).", body = ErrorBody),
         (status = 429, description = "Too many creates from this address (`TOO_MANY_ATTEMPTS`).", body = ErrorBody),
     )
 )]
@@ -804,21 +810,35 @@ pub struct SyntaxChoice {
 /// The create options this server offers. Never the uploader password itself.
 #[derive(Serialize, ToSchema)]
 pub struct ConfigResponse {
+    /// The instance's title.
     pub title: String,
+    /// The server's version.
     pub version: String,
     /// The levels a create may use now; no `secret` over plain HTTP.
     pub privacy_levels: Vec<String>,
+    /// The level used when a create names none.
     pub default_privacy: String,
+    /// The expiries a create may use now, already capped at the server's `max_expiry`.
     pub expiry_choices: Vec<String>,
+    /// The expiry used when a create names none.
     pub default_expiry: String,
+    /// The read limit used when a create names none; 0 means no limit.
     pub default_burn_after: u32,
+    /// The server's switch for editing by others; it never applies to Secret or Read-only pastes.
     pub editable: bool,
+    /// The syntax values a create may use; only `plain` when highlighting is off.
     pub syntax_choices: Vec<SyntaxChoice>,
+    /// Whether creates need the `X-Uploader-Password` header.
     pub uploader_password_required: bool,
+    /// The https base of a second host that serves short addresses, not the address of a paste.
     pub short_url: Option<String>,
+    /// The size limit for all files of one create request together, in MiB (1 MiB is 1 << 20 bytes).
     pub max_file_mb: u64,
+    /// The size limit for the plaintext of each file in a Secret paste, in MiB.
     pub max_secret_file_mb: u64,
+    /// The limit for a paste's plaintext `content` in bytes; a Secret paste's envelope has its own larger cap.
     pub text_limit_bytes: u64,
+    /// The PBKDF2 iteration count a Secret paste's container should use; the server accepts 600 000 to 6 000 000.
     pub kdf_iterations: u32,
 }
 
@@ -829,11 +849,10 @@ async fn get_config(State(st): State<AppState>) -> Json<ConfigResponse> {
     // `offers` already drops secret over plain HTTP, so the form's secret flag is just true.
     let privacy_levels = home::offered_privacy(&st.cfg, true).into_iter().map(|p| p.as_str().to_owned()).collect();
     let expiry_choices = home::offered_expiry(app).into_iter().map(|e| e.as_str().to_owned()).collect();
-    let syntax_choices =
-        home::syntax_options(app, if app.highlight { None } else { Some(crate::domain::highlight::PLAIN) })
-            .into_iter()
-            .map(|(value, label, _)| SyntaxChoice { value, label })
-            .collect();
+    let syntax_choices = home::syntax_options(app, home::offered_syntax(app))
+        .into_iter()
+        .map(|(value, label, _)| SyntaxChoice { value, label })
+        .collect();
     Json(ConfigResponse {
         title: app.title.clone(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
