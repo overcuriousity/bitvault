@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "bitvault"
-version = "2026.12.2"
+version = "2026.12.3"
 dependencies = [
  "aes-gcm",
  "argon2",
