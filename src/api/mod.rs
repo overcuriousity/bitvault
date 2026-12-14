@@ -51,7 +51,7 @@ minute with a burst of 5. Lookups of words that match no paste (404) count separ
 minute with a burst of 10; once they run out, every paste lookup from that address gets 429.
 
 Passwords travel in headers, never in URLs: `X-Paste-Password` opens, edits and deletes private \
-pastes; `X-Paste-Verifier` (64 hex characters, derived in the browser) deletes a secret paste; \
+pastes; `X-Paste-Verifier` (64 hex characters, derived by the client) deletes a secret paste; \
 `X-Paste-Grant` carries the `grant` from a paste read to its file downloads; `X-Uploader-Password` is needed to create when the server sets an uploader password.
 
 Errors are JSON `{\"error\": {\"code\": \"...\", \"message\": \"...\"}}`, where `message` is one \
@@ -275,7 +275,8 @@ pub struct CreateRequest {
     #[serde(default)]
     pub content: String,
     /// `public`, `unlisted`, `readonly` or `private`, among the levels the server offers. `secret`
-    /// is refused: only the browser can encrypt a secret paste.
+    /// is refused in JSON, which would carry the plaintext; send it as multipart with an encrypted
+    /// container.
     #[schema(example = "unlisted")]
     pub privacy: Option<String>,
     /// One of `1min`, `10min`, `1hour`, `24hour`, `3days`, `1week`, `1month`, `6months`, `1year`,
@@ -308,7 +309,14 @@ struct CreateForm {
     /// `true` or `on`; absent means the server's `editable` setting.
     editable: Option<String>,
     password: Option<String>,
-    /// Any number of files, each with a file name.
+    /// Secret pastes only, after `privacy` and its options and before any `file`: the sealed
+    /// envelope as a file part.
+    content_container: Option<FileBytes>,
+    /// Secret pastes only: 32 hex characters, after `content_container`.
+    verifier_salt: Option<String>,
+    /// Secret pastes only: 64 hex characters, after `verifier_salt`.
+    verifier: Option<String>,
+    /// Any number of files, each with a file name; for secret pastes sealed, with an empty one.
     file: Option<Vec<FileBytes>>,
 }
 
@@ -357,8 +365,14 @@ pub struct CreateResponse {
 ///
 /// Send `application/json`, or `multipart/form-data` to attach files. In a multipart body the
 /// order of parts is part of the contract: `privacy` must come before the first `file` part,
-/// because files are stored (and encrypted, for private pastes) while they stream in. Secret
-/// pastes cannot be created here; they are encrypted in the browser on the home page.
+/// because files are stored (and encrypted, for private pastes) while they stream in.
+///
+/// A secret paste is encrypted by the client and only accepted as multipart, never as JSON. After
+/// `privacy=secret` and the optional `expiry` and `burn_after_reads` come `content_container`
+/// (a file part: the sealed text envelope in the browser's container format), `verifier_salt`
+/// (32 hex characters) and `verifier` (64 hex characters), then any number of sealed `file` parts
+/// with an empty file name. Containers with weak key derivation are refused (`UNSUPPORTED_FORMAT`).
+/// Secret pastes need https.
 #[utoipa::path(
     post,
     path = "/api/v1/pastes",
@@ -372,7 +386,7 @@ pub struct CreateResponse {
         (status = 201, description = "Created.", body = CreateResponse),
         (status = 403, description = "The uploader password is missing or wrong (`FORBIDDEN`).", body = ErrorBody),
         (status = 413, description = "The body is too large (`TOO_LARGE`).", body = ErrorBody),
-        (status = 422, description = "A field is invalid, or `privacy` is `secret` (`INVALID`).", body = ErrorBody),
+        (status = 422, description = "A field is invalid, or `privacy` is `secret` in a JSON body or without its container parts (`INVALID`), or a container is too weak (`UNSUPPORTED_FORMAT`).", body = ErrorBody),
         (status = 429, description = "Too many creates from this address (`TOO_MANY_ATTEMPTS`).", body = ErrorBody),
     )
 )]
@@ -383,7 +397,7 @@ async fn create_paste(
 ) -> Result<(StatusCode, Json<CreateResponse>), ApiError> {
     let ip = req.extensions().get::<ClientIp>().map(|c| c.0);
     home::check_uploader(&st, ip, req.headers().get(UPLOADER_HEADER).map(HeaderValue::as_bytes))?;
-    let rules = CreateRules { uploader_checked: true, allow_secret: false, default_editable: st.cfg.app.editable };
+    let rules = CreateRules { uploader_checked: true, allow_secret: true, default_editable: st.cfg.app.editable };
     // Media types are case-insensitive.
     let content_type =
         req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
@@ -396,7 +410,9 @@ async fn create_paste(
         let body: CreateRequest = serde_json::from_slice(&bytes).map_err(|_| {
             invalid("The JSON body does not match this endpoint. Check it against /docs and try again.")
         })?;
-        (body.into_form()?.into_new(&st, rules)?, None)
+        // A JSON body would carry a secret paste's plaintext, so it never gets one.
+        let json_rules = CreateRules { allow_secret: false, ..rules };
+        (body.into_form()?.into_new(&st, json_rules)?, None)
     } else {
         return Err(invalid("Send the paste as application/json or multipart/form-data.").into());
     };

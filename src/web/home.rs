@@ -36,7 +36,8 @@ const MIB: u64 = 1 << 20;
 const AUTO: &str = "auto";
 /// Each text field of the create form, and the text of an API create.
 pub(crate) const TEXT_LIMIT: usize = paste::TEXT_LIMIT;
-const SECRET_IN_BROWSER: &str = "Secret pastes are encrypted in the browser. Create them on the web page instead.";
+const SECRET_IN_JSON: &str =
+    "A secret paste cannot be sent as JSON; send multipart form data with a container encrypted by your client.";
 // A secret paste's content container holds JSON of up to TEXT_LIMIT of text, which escaping can
 // grow sixfold (a control character becomes \u00XX), plus 64 KiB of file names and the container
 // overhead.
@@ -248,7 +249,7 @@ pub(crate) fn check_uploader(st: &AppState, ip: Option<IpAddr>, given: Option<&[
 pub(crate) struct CreateRules {
     /// The uploader password was already checked, from the API's header.
     pub uploader_checked: bool,
-    /// Only the browser can encrypt a secret paste, so the API refuses them.
+    /// A secret paste arrives already encrypted, as multipart parts; a JSON body would carry its plaintext.
     pub allow_secret: bool,
     /// `editable` when the request leaves it out: the server setting for the API, and false for
     /// the web form, whose unchecked box sends nothing.
@@ -258,7 +259,7 @@ pub(crate) struct CreateRules {
 impl CreateRules {
     fn allows(self, cfg: &Config, privacy: Privacy) -> Result<(), Error> {
         paste::check_level(cfg, privacy)?;
-        if privacy == Privacy::Secret && !self.allow_secret { Err(invalid(SECRET_IN_BROWSER)) } else { Ok(()) }
+        if privacy == Privacy::Secret && !self.allow_secret { Err(invalid(SECRET_IN_JSON)) } else { Ok(()) }
     }
 }
 
