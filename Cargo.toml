@@ -22,7 +22,7 @@ base64 = "0.23"
 bytes = "1"
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 clap = { version = "4", features = ["derive"] }
-figment = { version = "0.10", features = ["toml", "env"] }
+figment = { version = "0.11", features = ["toml", "env"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
 http-body-util = "0.1"
@@ -64,7 +64,7 @@ test-hooks = ["dep:pbkdf2", "dep:aes-gcm"]
 
 [dev-dependencies]
 bitvault = { path = ".", features = ["test-hooks"] }
-figment = { version = "0.10", features = ["toml", "env", "test"] }
+figment = { version = "0.11", features = ["toml", "env", "test"] }
 http-body-util = "0.1"
 serde_json = "1"
 tempfile = "3"
